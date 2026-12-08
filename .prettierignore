@@ -1,0 +1,6 @@
+AGENTS.md
+.agents/
+.claude/
+dist/
+node_modules/
+pnpm-lock.yaml

@@ -1,0 +1,35 @@
+{
+  "name": "live-interactivo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:emulador": "concurrently -k -n EMULADOR,VITE \"tsx 2-emulador-de-live/index.ts\" \"vite\"",
+    "dev:live": "tsx scripts/dev-live.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "vite build",
+    "test": "vitest run",
+    "lint": "eslint . && prettier --check ."
+  },
+  "dependencies": {
+    "dotenv": "latest",
+    "gsap": "latest",
+    "pixi.js": "latest",
+    "tiktok-live-connector": "latest",
+    "ws": "latest",
+    "zod": "latest"
+  },
+  "devDependencies": {
+    "@eslint/js": "latest",
+    "@types/node": "latest",
+    "@types/ws": "latest",
+    "concurrently": "latest",
+    "eslint": "latest",
+    "globals": "latest",
+    "prettier": "latest",
+    "tsx": "latest",
+    "typescript": "latest",
+    "vite": "latest",
+    "vitest": "latest"
+  }
+}
