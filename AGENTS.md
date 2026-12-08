@@ -18,8 +18,7 @@ live-interactivo/
 ├─ escenario/
 │  ├─ motor.ts                  ← loop, canvas y bus de eventos (no tocar sin motivo)
 │  └─ juegos/
-│     ├─ circulos/              ← Agar FFA autónomo (juego de referencia)
-│     └─ carrera/               ← cada persona es un auto
+│     └─ circulos/              ← Agar FFA autónomo (juego de referencia)
 ├─ 1-live-real/                 ← servidor Node: TikTok LIVE → WebSocket
 └─ 2-emulador-de-live/          ← genera eventos falsos para probar sin estar en vivo
 ```

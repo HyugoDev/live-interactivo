@@ -50,11 +50,12 @@ export function crearEstadoRonda<T extends Combatiente>(): EstadoRonda<T> {
 export function agregarCombatiente<T extends Combatiente>(
   estado: EstadoRonda<T>,
   jugador: T,
+  maxJugadores = MAX_JUGADORES,
 ): boolean {
   if (
     estado.terminada ||
     estado.usuarios.has(jugador.usuario) ||
-    estado.usuarios.size >= MAX_JUGADORES
+    estado.usuarios.size >= maxJugadores
   ) {
     return false;
   }

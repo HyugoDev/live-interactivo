@@ -13,6 +13,8 @@ export interface CelulaIA {
   fusionDisponible: number;
   inmuneVirusHasta: number;
   impulsoHasta: number;
+  rumboX?: number;
+  rumboY?: number;
 }
 
 export interface VirusIA {
@@ -325,35 +327,81 @@ export function actualizarVelocidadIA(
 
   let paredX = 0;
   let paredY = 0;
-  const margenPared = celula.radio + 130;
-  if (celula.x < margenPared) {
-    const t = Math.min(1, (margenPared - celula.x) / 130);
-    paredX += t * t * 5.5;
-  } else if (celula.x > mapaAncho - margenPared) {
-    const t = Math.min(1, (celula.x - (mapaAncho - margenPared)) / 130);
-    paredX -= t * t * 5.5;
+  const margenPared = celula.radio + (maxUrgencia > 0.15 ? 115 : 70);
+  const pesoPared = maxUrgencia > 0.15 ? 4.8 : 2.8;
+  const cercaIzq = celula.x < margenPared;
+  const cercaDer = celula.x > mapaAncho - margenPared;
+  const cercaArr = celula.y < margenPared;
+  const cercaAbj = celula.y > mapaAlto - margenPared;
+  if (cercaIzq) {
+    const t = Math.min(
+      1,
+      (margenPared - celula.x) / Math.max(1, margenPared - celula.radio),
+    );
+    paredX += t * t * pesoPared;
+  } else if (cercaDer) {
+    const t = Math.min(
+      1,
+      (celula.x - (mapaAncho - margenPared)) /
+        Math.max(1, margenPared - celula.radio),
+    );
+    paredX -= t * t * pesoPared;
   }
-  if (celula.y < margenPared) {
-    const t = Math.min(1, (margenPared - celula.y) / 130);
-    paredY += t * t * 5.5;
-  } else if (celula.y > mapaAlto - margenPared) {
-    const t = Math.min(1, (celula.y - (mapaAlto - margenPared)) / 130);
-    paredY -= t * t * 5.5;
+  if (cercaArr) {
+    const t = Math.min(
+      1,
+      (margenPared - celula.y) / Math.max(1, margenPared - celula.radio),
+    );
+    paredY += t * t * pesoPared;
+  } else if (cercaAbj) {
+    const t = Math.min(
+      1,
+      (celula.y - (mapaAlto - margenPared)) /
+        Math.max(1, margenPared - celula.radio),
+    );
+    paredY -= t * t * pesoPared;
   }
 
   let deslizX = 0;
   let deslizY = 0;
   if (maxUrgencia > 0.15 && (paredX !== 0 || paredY !== 0)) {
-    const haciaCentroX = (mapaAncho * 0.5 - celula.x) / mapaAncho;
-    const haciaCentroY = (mapaAlto * 0.5 - celula.y) / mapaAlto;
     const magPared = Math.sqrt(paredX * paredX + paredY * paredY) || 1;
     const tangente1X = -paredY / magPared;
     const tangente1Y = paredX / magPared;
-    const prefX = amenazaX + haciaCentroX * 0.35;
-    const prefY = amenazaY + haciaCentroY * 0.35;
-    const signo = tangente1X * prefX + tangente1Y * prefY >= 0 ? 1 : -1;
-    deslizX = tangente1X * signo * 2.4 * maxUrgencia;
-    deslizY = tangente1Y * signo * 2.4 * maxUrgencia;
+    const enEsquina = (cercaIzq || cercaDer) && (cercaArr || cercaAbj);
+    let signo: number;
+    if (enEsquina) {
+      // En esquina, escapar hacia el eje menos amenazado o mantener el rumbo actual
+      const salidaX = cercaIzq ? 1 : -1;
+      const salidaY = cercaArr ? 1 : -1;
+      const velMag = Math.sqrt(celula.vx * celula.vx + celula.vy * celula.vy);
+      if (velMag > 15) {
+        signo = tangente1X * celula.vx + tangente1Y * celula.vy >= 0 ? 1 : -1;
+      } else {
+        const elegirX =
+          amenazaX * salidaX >= amenazaY * salidaY ||
+          (Math.abs(amenazaX * salidaX - amenazaY * salidaY) < 0.05 &&
+            celula.id % 2 === 0);
+        if (elegirX) {
+          signo = tangente1X * salidaX >= 0 ? 1 : -1;
+        } else {
+          signo = tangente1Y * salidaY >= 0 ? 1 : -1;
+        }
+      }
+    } else {
+      const velMag = Math.sqrt(celula.vx * celula.vx + celula.vy * celula.vy);
+      if (velMag > 20) {
+        signo = tangente1X * celula.vx + tangente1Y * celula.vy >= 0 ? 1 : -1;
+      } else {
+        const haciaCentroX = (mapaAncho * 0.5 - celula.x) / mapaAncho;
+        const haciaCentroY = (mapaAlto * 0.5 - celula.y) / mapaAlto;
+        const prefX = amenazaX + haciaCentroX * 0.35;
+        const prefY = amenazaY + haciaCentroY * 0.35;
+        signo = tangente1X * prefX + tangente1Y * prefY >= 0 ? 1 : -1;
+      }
+    }
+    deslizX = tangente1X * signo * 2.8 * maxUrgencia;
+    deslizY = tangente1Y * signo * 2.8 * maxUrgencia;
   }
 
   let virusX = 0;
@@ -394,9 +442,15 @@ export function actualizarVelocidadIA(
   }
 
   if (mejorRefugioDist < Number.POSITIVE_INFINITY) {
-    const factorRefugio = mejorRefugioDist < 22 ? 0.25 : 1.65 * maxUrgencia;
-    virusX += refugioDx * factorRefugio;
-    virusY += refugioDy * factorRefugio;
+    if (mejorRefugioDist < 26) {
+      const giro = celula.id % 2 === 0 ? 1 : -1;
+      virusX += -refugioDy * giro * 0.9;
+      virusY += refugioDx * giro * 0.9;
+    } else {
+      const factorRefugio = 1.65 * maxUrgencia;
+      virusX += refugioDx * factorRefugio;
+      virusY += refugioDy * factorRefugio;
+    }
   }
 
   const conImpulso = tiempoJuego < celula.impulsoHasta;
@@ -477,18 +531,85 @@ export function actualizarVelocidadIA(
     comidaY +
     hermanosY * factorCalma;
 
-  if (celula.x <= celula.radio + 18 && fx < 0) {
+  // Deslizar a lo largo de la pared siempre que las fuerzas choquen contra el borde
+  if (paredX !== 0 || paredY !== 0) {
+    const magPared = Math.sqrt(paredX * paredX + paredY * paredY) || 1;
+    const normParedX = paredX / magPared;
+    const normParedY = paredY / magPared;
+    const proyeccion = fx * normParedX + fy * normParedY;
+    if (proyeccion < 0.25) {
+      const tangenteX = -normParedY;
+      const tangenteY = normParedX;
+      const velMag = Math.sqrt(celula.vx * celula.vx + celula.vy * celula.vy);
+      let signo: number;
+      if (velMag > 15) {
+        signo = tangenteX * celula.vx + tangenteY * celula.vy >= 0 ? 1 : -1;
+      } else {
+        const refX = (mapaAncho * 0.5 - celula.x) / mapaAncho;
+        const refY = (mapaAlto * 0.5 - celula.y) / mapaAlto;
+        signo =
+          tangenteX * (fx + refX) + tangenteY * (fy + refY) >= 0
+            ? 1
+            : celula.id % 2 === 0
+              ? 1
+              : -1;
+      }
+      const empujeTangente = Math.max(0.85, 1.4 - proyeccion);
+      fx += tangenteX * signo * empujeTangente;
+      fy += tangenteY * signo * empujeTangente;
+    }
+  }
+
+  const tocandoIzq = celula.x <= celula.radio + 18;
+  const tocandoDer = celula.x >= mapaAncho - celula.radio - 18;
+  const tocandoArr = celula.y <= celula.radio + 18;
+  const tocandoAbj = celula.y >= mapaAlto - celula.radio - 18;
+
+  if (tocandoIzq && fx < 0) {
     fx = 0;
-  } else if (celula.x >= mapaAncho - celula.radio - 18 && fx > 0) {
+  } else if (tocandoDer && fx > 0) {
     fx = 0;
   }
-  if (celula.y <= celula.radio + 18 && fy < 0) {
+  if (tocandoArr && fy < 0) {
     fy = 0;
-  } else if (celula.y >= mapaAlto - celula.radio - 18 && fy > 0) {
+  } else if (tocandoAbj && fy > 0) {
     fy = 0;
   }
 
   let mag = Math.sqrt(fx * fx + fy * fy);
+  if (mag < 0.35) {
+    const velMag = Math.sqrt(celula.vx * celula.vx + celula.vy * celula.vy);
+    const giro = celula.id % 2 === 0 ? 1 : -1;
+    let inerciaX = celula.rumboX ?? 0;
+    let inerciaY = celula.rumboY ?? 0;
+    if (velMag > 8) {
+      inerciaX = celula.vx / velMag;
+      inerciaY = celula.vy / velMag;
+    } else if (inerciaX === 0 && inerciaY === 0) {
+      const angulo = celula.id * 2.39996 + tiempoJuego * 0.65;
+      inerciaX = Math.cos(angulo);
+      inerciaY = Math.sin(angulo);
+    }
+
+    // Romper empates opuestos con una componente perpendicular suave
+    const rotadoX = inerciaX * 0.85 - inerciaY * 0.52 * giro;
+    const rotadoY = inerciaY * 0.85 + inerciaX * 0.52 * giro;
+    fx += rotadoX * 1.1;
+    fy += rotadoY * 1.1;
+
+    if (tocandoIzq && fx < 0) {
+      fx = 0.4;
+    } else if (tocandoDer && fx > 0) {
+      fx = -0.4;
+    }
+    if (tocandoArr && fy < 0) {
+      fy = 0.4;
+    } else if (tocandoAbj && fy > 0) {
+      fy = -0.4;
+    }
+    mag = Math.sqrt(fx * fx + fy * fy);
+  }
+
   if (mag < 0.001) {
     fx = mapaAncho * 0.5 - celula.x;
     fy = mapaAlto * 0.5 - celula.y;
@@ -497,6 +618,9 @@ export function actualizarVelocidadIA(
 
   const dirX = fx / mag;
   const dirY = fy / mag;
+  celula.rumboX = dirX;
+  celula.rumboY = dirY;
+
   const desVx = dirX * velObjetivo;
   const desVy = dirY * velObjetivo;
 
@@ -505,7 +629,27 @@ export function actualizarVelocidadIA(
   celula.vx += (desVx - celula.vx) * respuesta;
   celula.vy += (desVy - celula.vy) * respuesta;
 
-  const velocidad = Math.sqrt(celula.vx * celula.vx + celula.vy * celula.vy);
+  let velocidad = Math.sqrt(celula.vx * celula.vx + celula.vy * celula.vy);
+  const velMinima = velObjetivo * 0.5;
+  if (velocidad < velMinima) {
+    const alineado = celula.vx * dirX + celula.vy * dirY;
+    if (velocidad > 1 && alineado > 0) {
+      const nx = (celula.vx / velocidad) * 0.4 + dirX * 0.6;
+      const ny = (celula.vy / velocidad) * 0.4 + dirY * 0.6;
+      const nMag = Math.sqrt(nx * nx + ny * ny) || 1;
+      celula.vx = (nx / nMag) * velMinima;
+      celula.vy = (ny / nMag) * velMinima;
+    } else {
+      const giro = celula.id % 2 === 0 ? 1 : -1;
+      const nx = dirX - dirY * 0.35 * giro;
+      const ny = dirY + dirX * 0.35 * giro;
+      const nMag = Math.sqrt(nx * nx + ny * ny) || 1;
+      celula.vx = (nx / nMag) * velMinima;
+      celula.vy = (ny / nMag) * velMinima;
+    }
+    velocidad = velMinima;
+  }
+
   const topeFisico = velObjetivo * 2.4;
   if (velocidad > topeFisico) {
     celula.vx = (celula.vx / velocidad) * topeFisico;

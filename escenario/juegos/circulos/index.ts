@@ -1,8 +1,13 @@
 import { gsap } from "gsap";
-import { Assets, Container, Graphics, Sprite, Text, Texture } from "pixi.js";
+import { Container, Graphics, Sprite, Text } from "pixi.js";
+import { AudioArena, type TipoSonidoRegalo } from "../../audio.ts";
 import type { EventoLive } from "../../eventos.ts";
+import { crearTexto } from "../../hud.ts";
 import { ANCHO, Motor } from "../../motor.ts";
-import type { Juego } from "../tipos.ts";
+import type { Juego, OpcionesJuego } from "../tipos.ts";
+import { CacheAvatares } from "./avatares.ts";
+import { ColaEspera } from "./cola.ts";
+import { HudCirculos } from "./hud.ts";
 import {
   DURACION_FIN_RONDA,
   DURACION_RONDA,
@@ -49,50 +54,39 @@ const DEMORA_REAPARICION = 1.2;
 const COLOR_CUADRICULA = 0x52636b;
 const COLORES = [0xff4b69, 0xff9b54, 0xff397e, 0xffc857, 0xf45c8b, 0xff6d42];
 const COLORES_COMIDA = [0xffd26f, 0xff9b54, 0xffc857, 0x91e2c1, 0x8ac7ff];
-const REGALOS = {
+const REGALOS: Record<string, TipoSonidoRegalo> = {
   rose: "rosa",
   rosa: "rosa",
+  heart: "rosa",
+  corazon: "rosa",
+  corazón: "rosa",
+  tiktok: "rosa",
+  perfume: "rosa",
   galaxy: "galaxia",
   galaxia: "galaxia",
-} as const;
-
-const RADAR_X = 16;
-const RADAR_Y = 14;
-const RADAR_TAMANO = 84;
-const MAX_LINEAS_CHAT = 6;
-
-const GUIA_COMANDOS = [
-  {
-    color: 0x8ac7ff,
-    titulo: "Entrar al LIVE",
-    detalle: "Aparece tu célula con avatar",
-  },
-  {
-    color: 0xf5dce1,
-    titulo: "Comentar",
-    detalle: "Mensaje en el chat en vivo",
-  },
-  {
-    color: 0xff4b69,
-    titulo: "Regalo Rosa",
-    detalle: "Impulso hacia presa cercana",
-  },
-  {
-    color: 0xffd26f,
-    titulo: "Regalo Galaxia",
-    detalle: "Lluvia de 36 puntos de masa",
-  },
-  {
-    color: 0x63ee96,
-    titulo: "Virus verdes",
-    detalle: "Dividen grandes · tapan chicas",
-  },
-  {
-    color: 0xff9b54,
-    titulo: "Absorber rival",
-    detalle: "Requiere +25% de masa",
-  },
-] as const;
+  universe: "galaxia",
+  universo: "galaxia",
+  planet: "galaxia",
+  planeta: "galaxia",
+  doughnut: "escudo",
+  dona: "escudo",
+  coffee: "escudo",
+  cafe: "escudo",
+  café: "escudo",
+  "ice cream cone": "escudo",
+  helado: "escudo",
+  "finger heart": "escudo",
+  crown: "corona",
+  corona: "corona",
+  lion: "corona",
+  leon: "corona",
+  león: "corona",
+  swan: "corona",
+  cisne: "corona",
+  rocket: "corona",
+  cohete: "corona",
+  gg: "corona",
+};
 
 interface Participante {
   usuario: string;
@@ -104,6 +98,7 @@ interface Participante {
 
 interface JugadorCirculo extends Combatiente, CelulaIA {
   avatar?: string;
+  avatarCargado?: string;
   color: number;
   vista: Container;
   circulo: Graphics;
@@ -125,30 +120,20 @@ interface VirusArena extends VirusIA {
   vista: Graphics;
 }
 
-interface LineaChatMensaje {
-  texto: string;
-  color: number;
-}
-
-function crearTexto(
-  texto: string,
-  tamano: number,
-  color: string,
-  negrita = false,
-): Text {
-  return new Text({
-    text: texto,
-    style: {
-      fontFamily: '"Segoe UI", system-ui, -apple-system, sans-serif',
-      fontSize: tamano,
-      fontWeight: negrita ? "700" : "400",
-      fill: color,
-    },
-  });
-}
-
 function limitar(valor: number, minimo: number, maximo: number): number {
   return Math.max(minimo, Math.min(maximo, valor));
+}
+
+function limitarEntero(
+  valor: number | undefined,
+  minimo: number,
+  maximo: number,
+  porDefecto: number,
+): number {
+  if (typeof valor !== "number" || !Number.isFinite(valor)) {
+    return porDefecto;
+  }
+  return Math.max(minimo, Math.min(maximo, Math.round(valor)));
 }
 
 function reflejarEnMapa(valor: number, minimo: number, maximo: number): number {
@@ -163,15 +148,20 @@ function reflejarEnMapa(valor: number, minimo: number, maximo: number): number {
 
 export class JuegoCirculos implements Juego {
   readonly nombre = "circulos";
+  readonly titulo = "Agar FFA autónomo";
   private readonly estado: EstadoRonda<JugadorCirculo> = crearEstadoRonda();
   private readonly participantes = new Map<string, Participante>();
+  private readonly cola = new ColaEspera();
+  private readonly victorias = new Map<string, number>();
+  private readonly avatares = new CacheAvatares();
+  private readonly esAvatarActivo = (url: string): boolean =>
+    this.usaAvatar(url);
   private readonly capaMundo = new Container();
   private readonly capaComida = new Container();
   private readonly capaArena = new Container();
   private readonly capaVirus = new Container();
   private readonly capaEfectos = new Container();
   private readonly coronaLider = new Graphics();
-  private readonly radarPuntos = new Graphics();
   private readonly grillaComida = new GrillaComida(
     MAPA_ANCHO,
     MAPA_ALTO,
@@ -179,23 +169,12 @@ export class JuegoCirculos implements Juego {
   );
   private readonly comida: ComidaArena[] = [];
   private readonly virus: VirusArena[] = [];
-  private readonly mensajes: LineaChatMensaje[] = [];
-  private readonly lineasChat: Text[] = [];
-  private readonly filasMarcador: Text[] = [];
-  private readonly masasMarcador: Text[] = [];
-  private readonly contador = crearTexto(
-    "Esperando al chat",
-    12.5,
-    "#ff9bad",
-    true,
-  );
-  private readonly estadoTexto = crearTexto("", 10.5, "#b9c6cc");
-  private readonly tituloMarcador = crearTexto("Top 10", 10.5, "#b9c6cc", true);
-  private readonly etiquetaMasa = crearTexto("Masa", 10.5, "#8ca0a8", true);
-  private readonly bannerGanador = new Container();
-  private readonly tituloGanador = crearTexto("", 30, "#ffd26f", true);
-  private readonly cuentaRegresiva = crearTexto("", 15, "#fff1f4");
-  private tiempoRonda = DURACION_RONDA;
+  private readonly duracionRonda: number;
+  private readonly maxParticipantes: number;
+  private readonly hud: HudCirculos;
+  private readonly audio: AudioArena;
+  private ultimoRanking: string[] = [];
+  private tiempoRonda: number;
   private tiempoJuego = 0;
   private proximaActualizacionHUD = 0;
   private proximaActualizacionRadar = 0;
@@ -209,7 +188,60 @@ export class JuegoCirculos implements Juego {
   private camaraY = CENTRO_MAPA_Y;
   private zoom = 1;
   private ultimoSegundo = -1;
-  private segundoCuenta = -1;
+  private proximaLimpiezaAvatares = 10;
+  private destruido = false;
+
+  constructor(opciones: OpcionesJuego = {}) {
+    this.duracionRonda = limitarEntero(
+      opciones.duracionRonda,
+      5,
+      3600,
+      DURACION_RONDA,
+    );
+    this.maxParticipantes = limitarEntero(
+      opciones.maxParticipantes,
+      1,
+      100,
+      MAX_JUGADORES,
+    );
+    this.tiempoRonda = this.duracionRonda;
+    this.hud = new HudCirculos(MAPA_ANCHO, this.duracionRonda, CENTRO_VISTA_Y);
+    this.audio = new AudioArena(opciones.audio ?? true);
+  }
+
+  get cantidadParticipantes(): number {
+    return this.participantes.size;
+  }
+
+  get enCola(): number {
+    return this.cola.longitud;
+  }
+
+  get tiempoRestante(): number {
+    return this.tiempoRonda;
+  }
+
+  get rondaTerminada(): boolean {
+    return this.estado.terminada;
+  }
+
+  get ganadorActual(): string | null {
+    return this.estado.ganador;
+  }
+
+  obtenerVictorias(usuario: string): number {
+    return this.victorias.get(usuario) ?? 0;
+  }
+
+  buscarMasaTotal(usuario: string): number {
+    let total = 0;
+    for (const celula of this.estado.jugadores) {
+      if (celula.vida > 0 && celula.usuario === usuario) {
+        total += celula.masa;
+      }
+    }
+    return total;
+  }
 
   iniciar(motor: Motor): void {
     this.construirEscena(motor);
@@ -240,8 +272,17 @@ export class JuegoCirculos implements Juego {
   }
 
   actualizar(dt: number): void {
+    if (this.destruido) {
+      return;
+    }
+
     const delta = limitar(dt, 0, 0.05);
     this.tiempoJuego += delta;
+
+    if (this.tiempoJuego >= this.proximaLimpiezaAvatares) {
+      this.proximaLimpiezaAvatares = this.tiempoJuego + 10;
+      this.avatares.limpiarInactivos(this.tiempoJuego, this.esAvatarActivo);
+    }
 
     for (let i = 0; i < this.virus.length; i += 1) {
       this.virus[i].vista.rotation += 0.16 * delta;
@@ -275,6 +316,34 @@ export class JuegoCirculos implements Juego {
 
   usuarioParaPrueba(): string | undefined {
     return this.usuarioReciente;
+  }
+
+  destruir(): void {
+    if (this.destruido) {
+      return;
+    }
+    this.destruido = true;
+
+    this.hud.destruir();
+    for (const virus of this.virus) {
+      gsap.killTweensOf(virus.vista.scale);
+    }
+    for (const efecto of this.capaEfectos.children) {
+      gsap.killTweensOf(efecto);
+      gsap.killTweensOf(efecto.scale);
+    }
+    for (const celula of this.estado.jugadores) {
+      this.destruirVistaCelula(celula);
+    }
+    this.estado.jugadores.length = 0;
+    this.participantes.clear();
+    this.cola.limpiar();
+    this.victorias.clear();
+    this.ultimoRanking = [];
+    this.comida.length = 0;
+    this.virus.length = 0;
+    this.avatares.destruir();
+    this.audio.destruir();
   }
 
   private construirEscena(motor: Motor): void {
@@ -313,21 +382,7 @@ export class JuegoCirculos implements Juego {
     this.capaEfectos.addChild(this.coronaLider);
     escenario.addChild(this.capaMundo);
 
-    const pildoraEstado = new Graphics()
-      .roundRect(174, 14, 192, 48, 12)
-      .fill({ color: 0x0b1014, alpha: 0.82 })
-      .stroke({ color: 0x52636b, width: 1, alpha: 0.5 });
-
-    this.contador.anchor.set(0.5);
-    this.contador.position.set(CENTRO_VISTA_X, 27);
-    this.estadoTexto.anchor.set(0.5);
-    this.estadoTexto.position.set(CENTRO_VISTA_X, 46);
-    escenario.addChild(pildoraEstado, this.contador, this.estadoTexto);
-
-    this.construirRadar(escenario);
-    this.construirMarcador(escenario);
-    this.construirPanelInferior(escenario);
-    this.construirBanner(escenario);
+    this.hud.montar(escenario);
     for (let i = 0; i < CANTIDAD_COMIDA; i += 1) {
       this.crearComida(i);
     }
@@ -338,115 +393,65 @@ export class JuegoCirculos implements Juego {
     this.actualizarRadar();
   }
 
-  private construirRadar(escenario: Container): void {
-    const fondo = new Graphics()
-      .roundRect(RADAR_X, RADAR_Y, RADAR_TAMANO, RADAR_TAMANO, 8)
-      .fill({ color: 0x0b1014, alpha: 0.82 })
-      .stroke({ color: 0x52636b, width: 1, alpha: 0.5 });
-    this.radarPuntos.position.set(RADAR_X, RADAR_Y);
-    escenario.addChild(fondo, this.radarPuntos);
-  }
-
-  private construirMarcador(escenario: Container): void {
-    const fondo = new Graphics()
-      .roundRect(376, 14, 148, 179, 10)
-      .fill({ color: 0x0b1014, alpha: 0.84 })
-      .stroke({ color: 0x52636b, width: 1, alpha: 0.5 })
-      .rect(386, 37, 128, 1)
-      .fill({ color: 0x52636b, alpha: 0.35 });
-    this.tituloMarcador.position.set(386, 20);
-    this.etiquetaMasa.anchor.set(1, 0);
-    this.etiquetaMasa.position.set(514, 20);
-    escenario.addChild(fondo, this.tituloMarcador, this.etiquetaMasa);
-    for (let i = 0; i < 10; i += 1) {
-      const y = 42 + i * 14.5;
-      const fila = crearTexto("", 10.5, "#ffffff");
-      fila.tint = 0xdce8eb;
-      fila.position.set(386, y);
-      const masa = crearTexto("", 10.5, "#ffffff", true);
-      masa.tint = 0xdce8eb;
-      masa.anchor.set(1, 0);
-      masa.position.set(514, y);
-      this.filasMarcador.push(fila);
-      this.masasMarcador.push(masa);
-      escenario.addChild(fila, masa);
-    }
-  }
-
-  private construirPanelInferior(escenario: Container): void {
-    const panel = new Graphics()
-      .roundRect(12, 636, 516, 308, 12)
-      .fill({ color: 0x0b1014, alpha: 0.86 })
-      .stroke({ color: 0x52636b, width: 1, alpha: 0.45 })
-      .rect(24, 662, 492, 1)
-      .fill({ color: 0x52636b, alpha: 0.3 })
-      .rect(24, 762, 492, 1)
-      .fill({ color: 0x6a2638, alpha: 0.65 });
-
-    const tituloGuia = crearTexto("Cómo jugar", 11.5, "#ff9bad", true);
-    tituloGuia.position.set(24, 643);
-    const notaGuia = crearTexto("Rondas de 3 min", 10, "#9ab0b8");
-    notaGuia.anchor.set(1, 0);
-    notaGuia.position.set(516, 645);
-    escenario.addChild(panel, tituloGuia, notaGuia);
-
-    for (let i = 0; i < GUIA_COMANDOS.length; i += 1) {
-      const item = GUIA_COMANDOS[i];
-      const col = i % 2;
-      const fila = Math.floor(i / 2);
-      const x = col === 0 ? 24 : 276;
-      const y = 669 + fila * 29;
-
-      panel
-        .circle(x + 5, y + 7, 4.5)
-        .fill({ color: item.color, alpha: 0.95 })
-        .stroke({ color: 0x0b1014, width: 1 });
-
-      const tituloItem = crearTexto(item.titulo, 10.5, "#fff1f4", true);
-      tituloItem.position.set(x + 15, y);
-      const detalleItem = crearTexto(item.detalle, 9.5, "#b9c6cc");
-      detalleItem.position.set(x + 15, y + 12);
-      escenario.addChild(tituloItem, detalleItem);
-    }
-
-    const tituloChat = crearTexto("Chat de la arena", 11.5, "#ff9bad", true);
-    tituloChat.position.set(24, 770);
-    escenario.addChild(tituloChat);
-    for (let i = 0; i < MAX_LINEAS_CHAT; i += 1) {
-      const linea = crearTexto("", 12, "#ffffff");
-      linea.tint = 0xf5dce1;
-      linea.position.set(24, 792 + i * 23);
-      linea.alpha = 0.45 + ((MAX_LINEAS_CHAT - i) / MAX_LINEAS_CHAT) * 0.55;
-      this.lineasChat.push(linea);
-      escenario.addChild(linea);
-    }
-  }
-
-  private construirBanner(escenario: Container): void {
-    const fondo = new Graphics()
-      .roundRect(-205, -58, 410, 116, 18)
-      .fill({ color: 0x10191d, alpha: 0.98 })
-      .stroke({ color: 0xffc857, width: 3 });
-    this.tituloGanador.anchor.set(0.5);
-    this.tituloGanador.y = -12;
-    this.cuentaRegresiva.anchor.set(0.5);
-    this.cuentaRegresiva.y = 25;
-    this.bannerGanador.addChild(
-      fondo,
-      this.tituloGanador,
-      this.cuentaRegresiva,
-    );
-    this.bannerGanador.position.set(CENTRO_VISTA_X, CENTRO_VISTA_Y);
-    this.bannerGanador.visible = false;
-    escenario.addChild(this.bannerGanador);
-  }
-
   private agregarParticipante(usuario: string, avatar?: string): void {
+    const existente = this.participantes.get(usuario);
+    if (existente) {
+      if (avatar && existente.avatar !== avatar) {
+        const avatarAnterior = existente.avatar;
+        existente.avatar = avatar;
+        for (const celula of this.estado.jugadores) {
+          if (celula.usuario === usuario && celula.vida > 0) {
+            celula.avatar = avatar;
+            void this.cargarAvatar(avatar, celula);
+          }
+        }
+        if (avatarAnterior) {
+          this.avatares.limpiarInactivos(this.tiempoJuego, this.esAvatarActivo);
+        }
+      }
+      return;
+    }
+
+    if (this.participantes.size >= this.maxParticipantes) {
+      const yaEstaba = this.cola.tiene(usuario);
+      const posicion = this.cola.encolar(usuario, avatar);
+      if (!yaEstaba && posicion > 0) {
+        this.agregarComentario(
+          "Arena",
+          `${usuario} en cola de espera (#${posicion})`,
+          0x8ac7ff,
+        );
+      }
+      return;
+    }
+
+    this.incorporarParticipante(usuario, avatar);
+  }
+
+  retirarParticipante(usuario: string): boolean {
+    if (!this.participantes.delete(usuario)) {
+      return false;
+    }
+    for (let i = this.estado.jugadores.length - 1; i >= 0; i -= 1) {
+      const celula = this.estado.jugadores[i];
+      if (celula.usuario === usuario) {
+        this.destruirVistaCelula(celula);
+        this.estado.jugadores.splice(i, 1);
+      }
+    }
+    this.estado.usuarios.delete(usuario);
+    this.estado.participantes = this.estado.usuarios.size;
+    this.avatares.limpiarInactivos(this.tiempoJuego, this.esAvatarActivo);
+    this.incorporarDesdeCola();
+    return true;
+  }
+
+  private incorporarParticipante(usuario: string, avatar?: string): boolean {
     if (
       this.participantes.has(usuario) ||
-      this.participantes.size >= MAX_JUGADORES
+      this.participantes.size >= this.maxParticipantes
     ) {
-      return;
+      return false;
     }
 
     const participante: Participante = {
@@ -458,7 +463,7 @@ export class JuegoCirculos implements Juego {
     };
     this.participantes.set(usuario, participante);
     if (this.estado.terminada) {
-      return;
+      return true;
     }
 
     const celula = this.crearCelula(
@@ -467,14 +472,30 @@ export class JuegoCirculos implements Juego {
       this.posicionInicial(),
       0,
     );
-    if (!agregarCombatiente(this.estado, celula)) {
+    if (!agregarCombatiente(this.estado, celula, this.maxParticipantes)) {
       this.destruirVistaCelula(celula);
       this.participantes.delete(usuario);
-      return;
+      return false;
     }
     this.capaArena.addChild(celula.vista);
     this.mostrarEstado("Ronda en curso");
     this.actualizarInterfaz();
+    return true;
+  }
+
+  private incorporarDesdeCola(): number {
+    const disponibles = this.maxParticipantes - this.participantes.size;
+    if (disponibles <= 0 || this.cola.longitud === 0) {
+      return 0;
+    }
+    const siguientes = this.cola.tomarSiguientes(disponibles);
+    let incorporados = 0;
+    for (const espera of siguientes) {
+      if (this.incorporarParticipante(espera.usuario, espera.avatar)) {
+        incorporados += 1;
+      }
+    }
+    return incorporados;
   }
 
   private crearCelula(
@@ -539,12 +560,33 @@ export class JuegoCirculos implements Juego {
     celula: JugadorCirculo,
   ): Promise<void> {
     try {
-      const textura = await Assets.load<Texture>({
-        src: url,
-        parser: "texture",
-      });
-      if (!textura || !celula.vista.parent || celula.vida <= 0) {
+      const textura = await this.avatares.cargar(
+        url,
+        this.tiempoJuego,
+        () =>
+          !this.destruido &&
+          Boolean(celula.vista.parent) &&
+          celula.vida > 0 &&
+          celula.avatar === url,
+        this.esAvatarActivo,
+      );
+      if (!textura) {
         return;
+      }
+
+      if (celula.retrato) {
+        celula.retrato.mask = null;
+        celula.retrato.destroy();
+      }
+      if (celula.mascara) {
+        celula.mascara.destroy();
+      }
+      if (celula.avatarCargado) {
+        this.avatares.liberar(
+          celula.avatarCargado,
+          this.tiempoJuego,
+          this.esAvatarActivo,
+        );
       }
 
       const mascara = new Graphics();
@@ -553,12 +595,27 @@ export class JuegoCirculos implements Juego {
       retrato.mask = mascara;
       celula.mascara = mascara;
       celula.retrato = retrato;
+      celula.avatarCargado = url;
       celula.vista.addChildAt(mascara, 1);
       celula.vista.addChildAt(retrato, 2);
       this.actualizarAspecto(celula, true);
     } catch (error) {
       console.warn(`No se pudo cargar el avatar de ${celula.usuario}.`, error);
     }
+  }
+
+  private usaAvatar(url: string): boolean {
+    for (const participante of this.participantes.values()) {
+      if (participante.avatar === url) {
+        return true;
+      }
+    }
+    for (const espera of this.cola.listar()) {
+      if (espera.avatar === url) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private destruirVistaCelula(celula: JugadorCirculo): void {
@@ -568,6 +625,14 @@ export class JuegoCirculos implements Juego {
       celula.retrato.mask = null;
     }
     celula.vista.destroy({ children: true });
+    if (celula.avatarCargado) {
+      this.avatares.liberar(
+        celula.avatarCargado,
+        this.tiempoJuego,
+        this.esAvatarActivo,
+      );
+      celula.avatarCargado = undefined;
+    }
   }
 
   private posicionInicial(): { x: number; y: number } {
@@ -801,6 +866,7 @@ export class JuegoCirculos implements Juego {
       this.capaArena.addChild(fragmento.vista);
     }
     this.crearOnda(celula.x, celula.y, 0x63ee96);
+    this.audio.reproducirVirus();
     this.agregarComentario(
       "Arena",
       `${celula.usuario} chocó con un virus`,
@@ -891,6 +957,7 @@ export class JuegoCirculos implements Juego {
     eliminado.vista.visible = false;
     this.actualizarAspecto(asesino, true);
     this.crearOnda(eliminado.x, eliminado.y, eliminado.color);
+    this.audio.reproducirAbsorcion();
     gsap.fromTo(
       asesino.vista.scale,
       { x: 1.12, y: 1.12 },
@@ -969,7 +1036,7 @@ export class JuegoCirculos implements Juego {
     regalo: string,
     cantidad: number,
   ): void {
-    const tipo = REGALOS[regalo.trim().toLowerCase() as keyof typeof REGALOS];
+    const tipo = REGALOS[regalo.trim().toLowerCase()];
     if (!tipo) {
       this.agregarComentario(
         "Arena",
@@ -992,6 +1059,10 @@ export class JuegoCirculos implements Juego {
     this.usuarioCamara = usuario;
     this.camaraHasta = this.tiempoJuego + 5;
     const fuerza = Math.min(cantidad, 8);
+    const esCombo = cantidad > 1;
+    const etiquetaCombo = esCombo ? ` · COMBO ×${cantidad}` : "";
+    this.audio.reproducirRegalo(tipo, esCombo);
+
     if (tipo === "rosa") {
       const presa = buscarPresaViable(
         celula,
@@ -1011,15 +1082,76 @@ export class JuegoCirculos implements Juego {
       celula.vx += (dx / distancia) * (220 + fuerza * 24);
       celula.vy += (dy / distancia) * (220 + fuerza * 24);
       this.crearOnda(celula.x, celula.y, 0xffd26f);
+      if (esCombo) {
+        this.crearOnda(celula.x, celula.y, 0xff4b69, 0.75, 6.2);
+        this.hud.mostrarCombo(`COMBO ×${cantidad} · ${usuario}`, 0xff9bad);
+      }
       this.agregarComentario(
         "Arena",
-        `${usuario} recibió impulso de rosa`,
+        `${usuario} recibió impulso (${regalo}${etiquetaCombo})`,
         0xffd26f,
       );
       return;
     }
 
-    for (let i = 0; i < CANTIDAD_PELLETS_GALAXIA; i += 1) {
+    if (tipo === "escudo") {
+      const bonoMasa = 12 + (fuerza - 1) * 6;
+      celula.inmuneVirusHasta = Math.max(
+        celula.inmuneVirusHasta,
+        this.tiempoJuego + 6 + Math.min(cantidad - 1, 4),
+      );
+      celula.masa = calcularMasaAbsorbida(celula.masa, bonoMasa);
+      this.actualizarAspecto(celula, true);
+      this.crearOnda(celula.x, celula.y, 0x63ee96, 0.7, 5.2);
+      if (esCombo) {
+        this.crearOnda(celula.x, celula.y, 0x8ac7ff, 0.8, 6.4);
+        this.hud.mostrarCombo(`ESCUDO ×${cantidad} · ${usuario}`, 0x63ee96);
+      }
+      this.agregarComentario(
+        "Arena",
+        `${usuario} activó escudo antivirus +${bonoMasa} masa${etiquetaCombo}`,
+        0x91e2c1,
+      );
+      return;
+    }
+
+    if (tipo === "corona") {
+      const bonoMasa = 25 + (fuerza - 1) * 10;
+      celula.masa = calcularMasaAbsorbida(celula.masa, bonoMasa);
+      celula.impulsoHasta =
+        this.tiempoJuego + 2.5 + Math.min(cantidad - 1, 4) * 0.3;
+      this.actualizarAspecto(celula, true);
+      for (const rival of this.estado.jugadores) {
+        if (rival.vida <= 0 || rival.usuario === usuario) {
+          continue;
+        }
+        const dx = rival.x - celula.x;
+        const dy = rival.y - celula.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist > 0 && dist < 320) {
+          const empuje = (1 - dist / 320) * (240 + fuerza * 20);
+          rival.vx += (dx / dist) * empuje;
+          rival.vy += (dy / dist) * empuje;
+        }
+      }
+      this.crearOnda(celula.x, celula.y, 0xffc857, 0.75, 6.4);
+      this.crearOnda(celula.x, celula.y, 0xff4b69, 0.55, 4.4);
+      if (esCombo) {
+        this.hud.mostrarCombo(`FURIA ×${cantidad} · ${usuario}`, 0xffc857);
+      }
+      this.agregarComentario(
+        "Arena",
+        `${usuario} desató furia real +${bonoMasa} masa${etiquetaCombo}`,
+        0xffc857,
+      );
+      return;
+    }
+
+    const totalPellets = Math.min(
+      120,
+      CANTIDAD_PELLETS_GALAXIA + Math.min(cantidad - 1, 6) * 10,
+    );
+    for (let i = 0; i < totalPellets; i += 1) {
       const pellet = this.comida[this.indiceOla % this.comida.length];
       this.indiceOla += 1;
       const angulo = Math.random() * Math.PI * 2;
@@ -1039,9 +1171,13 @@ export class JuegoCirculos implements Juego {
     }
     this.crearOnda(celula.x, celula.y, 0xffd26f, 0.75, 6);
     this.crearOnda(celula.x, celula.y, 0x8ac7ff, 0.55, 3.8);
+    if (esCombo) {
+      this.crearOnda(celula.x, celula.y, 0xf45c8b, 0.85, 7.2);
+      this.hud.mostrarCombo(`GALAXIA ×${cantidad} · ${usuario}`, 0x8ac7ff);
+    }
     this.agregarComentario(
       "Arena",
-      `${usuario} dispersó pellets con una galaxia`,
+      `${usuario} dispersó ${totalPellets} pellets (${regalo}${etiquetaCombo})`,
       0xffd26f,
     );
   }
@@ -1155,51 +1291,14 @@ export class JuegoCirculos implements Juego {
       return;
     }
     this.proximaActualizacionRadar = this.tiempoJuego + 0.15;
-
-    const escala = RADAR_TAMANO / MAPA_ANCHO;
-    const g = this.radarPuntos;
-    g.clear();
-
-    for (let i = 0; i < this.virus.length; i += 1) {
-      const v = this.virus[i];
-      g.circle(v.x * escala, v.y * escala, 1.8).fill({
-        color: 0x63ee96,
-        alpha: 0.7,
-      });
-    }
-
-    for (let i = 0; i < this.estado.jugadores.length; i += 1) {
-      const c = this.estado.jugadores[i];
-      if (c.vida <= 0) {
-        continue;
-      }
-      const esLider = c.usuario === this.usuarioLider;
-      const radioPunto = esLider
-        ? 3.4
-        : Math.max(1.8, Math.min(3, c.radio * escala * 1.4));
-      g.circle(c.x * escala, c.y * escala, radioPunto).fill({
-        color: esLider ? 0xffd26f : c.color,
-        alpha: 0.95,
-      });
-    }
-
-    const vistaAncho = (ANCHO / this.zoom) * escala;
-    const vistaAlto = (550 / this.zoom) * escala;
-    const vistaX = limitar(
-      this.camaraX * escala - vistaAncho * 0.5,
-      0,
-      RADAR_TAMANO - vistaAncho,
+    this.hud.actualizarRadar(
+      this.virus,
+      this.estado.jugadores,
+      this.usuarioLider,
+      this.camaraX,
+      this.camaraY,
+      this.zoom,
     );
-    const vistaY = limitar(
-      this.camaraY * escala - vistaAlto * 0.5,
-      0,
-      RADAR_TAMANO - vistaAlto,
-    );
-    g.rect(vistaX, vistaY, vistaAncho, vistaAlto).stroke({
-      color: 0xfff1f4,
-      width: 1,
-      alpha: 0.55,
-    });
   }
 
   private actualizarInterfaz(): void {
@@ -1216,42 +1315,18 @@ export class JuegoCirculos implements Juego {
         (total, celula) => total + Number(celula.vida > 0),
         0,
       );
-      this.contador.text = `${vivas} células · ${minutos}:${resto}`;
-      this.actualizarMarcador();
+      const colaSufijo =
+        this.cola.longitud > 0 ? ` (+${this.cola.longitud})` : "";
+      this.hud.actualizarContador(
+        `${vivas} células${colaSufijo} · ${minutos}:${resto}`,
+      );
+      const top = calcularClasificacion(this.estado.jugadores);
+      this.usuarioLider = top[0]?.usuario;
+      this.hud.actualizarMarcador(top, this.usuarioReciente, this.victorias);
       if (!this.estado.terminada && this.usuarioCamara) {
         this.mostrarEstado(`Cámara en ${this.usuarioCamara}`);
       } else if (!this.estado.terminada && this.usuarioLider) {
         this.mostrarEstado(`Líder: ${this.usuarioLider}`);
-      }
-    }
-  }
-
-  private actualizarMarcador(): void {
-    const top = calcularClasificacion(this.estado.jugadores);
-    this.usuarioLider = top[0]?.usuario;
-    for (let i = 0; i < this.filasMarcador.length; i += 1) {
-      const resultado = top[i];
-      const fila = this.filasMarcador[i];
-      const masa = this.masasMarcador[i];
-      const textoNombre = resultado
-        ? `${i + 1}. ${resultado.usuario.slice(0, 10)}`
-        : "";
-      const textoMasa = resultado ? String(Math.floor(resultado.masa)) : "";
-      if (fila.text !== textoNombre) {
-        fila.text = textoNombre;
-      }
-      if (masa.text !== textoMasa) {
-        masa.text = textoMasa;
-      }
-      if (resultado) {
-        const tinte =
-          i === 0
-            ? 0xffd26f
-            : resultado.usuario === this.usuarioReciente
-              ? 0xff9bad
-              : 0xdce8eb;
-        fila.tint = tinte;
-        masa.tint = tinte;
       }
     }
   }
@@ -1261,30 +1336,7 @@ export class JuegoCirculos implements Juego {
     texto: string,
     color = 0xf5dce1,
   ): void {
-    const limpio = texto
-      .replace(/[\u0000-\u001f\u007f]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 160);
-    if (!limpio) {
-      return;
-    }
-
-    const textoCompleto = `${usuario.slice(0, 18)}: ${limpio}`;
-    const textoVisible =
-      textoCompleto.length > 58
-        ? `${textoCompleto.slice(0, 57)}…`
-        : textoCompleto;
-    this.mensajes.unshift({
-      texto: textoVisible,
-      color,
-    });
-    this.mensajes.length = Math.min(this.mensajes.length, MAX_LINEAS_CHAT);
-    for (let i = 0; i < this.lineasChat.length; i += 1) {
-      const entrada = this.mensajes[i];
-      this.lineasChat[i].text = entrada?.texto ?? "";
-      this.lineasChat[i].tint = entrada?.color ?? 0xf5dce1;
-    }
+    this.hud.agregarComentario(usuario, texto, color);
   }
 
   private crearOnda(
@@ -1317,16 +1369,79 @@ export class JuegoCirculos implements Juego {
   }
 
   private terminarRonda(): void {
-    const ranking = calcularClasificacion(this.estado.jugadores, MAX_JUGADORES);
-    this.estado.ganador = ranking[0]?.usuario ?? null;
+    const ranking = calcularClasificacion(
+      this.estado.jugadores,
+      this.maxParticipantes,
+    );
+    this.ultimoRanking = ranking.map((entrada) => entrada.usuario);
+    const ganador = ranking[0]?.usuario ?? null;
+    this.estado.ganador = ganador;
+    if (ganador) {
+      this.victorias.set(ganador, (this.victorias.get(ganador) ?? 0) + 1);
+    }
     this.estado.terminada = true;
     this.estado.tiempoFinal = DURACION_FIN_RONDA;
     this.coronaLider.visible = false;
+    this.audio.reproducirVictoria();
     this.mostrarEstado("Fin de la ronda");
   }
 
   private mostrarEstado(texto: string): void {
-    this.estadoTexto.text = texto;
+    this.hud.mostrarEstado(texto);
+  }
+
+  private rotarColaEntreRondas(): void {
+    this.incorporarDesdeCola();
+    if (this.cola.longitud === 0 || this.participantes.size === 0) {
+      return;
+    }
+
+    const cupos =
+      this.maxParticipantes === 1
+        ? 1
+        : Math.min(
+            this.cola.longitud,
+            Math.max(1, Math.floor(this.maxParticipantes / 4)),
+          );
+    const candidatosSalida = this.seleccionarParaRotar(cupos);
+    if (candidatosSalida.length === 0) {
+      return;
+    }
+
+    const entrantes = this.cola.tomarSiguientes(candidatosSalida.length);
+    for (const saliente of candidatosSalida) {
+      this.participantes.delete(saliente.usuario);
+      this.cola.encolar(saliente.usuario, saliente.avatar);
+    }
+    for (const entrante of entrantes) {
+      this.participantes.set(entrante.usuario, {
+        usuario: entrante.usuario,
+        avatar: entrante.avatar,
+        color: COLORES[this.participantes.size % COLORES.length],
+        bajas: 0,
+        reapareceEn: 0,
+      });
+    }
+    this.avatares.limpiarInactivos(this.tiempoJuego, this.esAvatarActivo);
+    this.agregarComentario(
+      "Arena",
+      `Cola rotada: entraron ${entrantes.map((e) => e.usuario).join(", ")}`,
+      0x8ac7ff,
+    );
+  }
+
+  private seleccionarParaRotar(cantidad: number): Participante[] {
+    const ordenRanking = new Map<string, number>();
+    for (let i = 0; i < this.ultimoRanking.length; i += 1) {
+      ordenRanking.set(this.ultimoRanking[i], i);
+    }
+    const lista = Array.from(this.participantes.values());
+    lista.sort((a, b) => {
+      const posA = ordenRanking.get(a.usuario) ?? Number.MAX_SAFE_INTEGER;
+      const posB = ordenRanking.get(b.usuario) ?? Number.MAX_SAFE_INTEGER;
+      return posB - posA;
+    });
+    return lista.slice(0, Math.min(cantidad, lista.length));
   }
 
   private actualizarDescanso(dt: number): void {
@@ -1337,13 +1452,10 @@ export class JuegoCirculos implements Juego {
     }
     const termino = actualizarFinRonda(this.estado, dt);
     if (termino) {
-      gsap.killTweensOf(this.bannerGanador.scale);
-      this.bannerGanador.visible = false;
-      this.bannerGanador.scale.set(1);
-      this.bannerGanador.alpha = 1;
-      this.segundoCuenta = -1;
-      this.tiempoRonda = DURACION_RONDA;
+      this.hud.ocultarGanador();
+      this.tiempoRonda = this.duracionRonda;
       this.ultimoSegundo = -1;
+      this.rotarColaEntreRondas();
       for (const participante of this.participantes.values()) {
         participante.bajas = 0;
         participante.reapareceEn = 0;
@@ -1353,7 +1465,7 @@ export class JuegoCirculos implements Juego {
           this.posicionInicial(),
           0,
         );
-        if (agregarCombatiente(this.estado, celula)) {
+        if (agregarCombatiente(this.estado, celula, this.maxParticipantes)) {
           this.capaArena.addChild(celula.vista);
         } else {
           this.destruirVistaCelula(celula);
@@ -1363,34 +1475,18 @@ export class JuegoCirculos implements Juego {
       this.actualizarInterfaz();
       return;
     }
-    this.mostrarGanador();
+    const victoriasGanador = this.estado.ganador
+      ? this.obtenerVictorias(this.estado.ganador)
+      : 0;
+    this.hud.mostrarGanador(
+      this.estado.ganador,
+      this.estado.tiempoFinal,
+      victoriasGanador,
+    );
     this.actualizarInterfaz();
-  }
-
-  private mostrarGanador(): void {
-    if (!this.bannerGanador.visible) {
-      this.bannerGanador.visible = true;
-      this.bannerGanador.scale.set(0.75);
-      gsap.to(this.bannerGanador.scale, {
-        x: 1,
-        y: 1,
-        duration: 0.45,
-        ease: "back.out(1.7)",
-      });
-    }
-    const ganador = this.estado.ganador;
-    const titulo = ganador ? `¡GANÓ ${ganador.slice(0, 18)}!` : "¡NUEVA RONDA!";
-    if (this.tituloGanador.text !== titulo) {
-      this.tituloGanador.text = titulo;
-    }
-    const segundos = Math.ceil(this.estado.tiempoFinal);
-    if (this.segundoCuenta !== segundos) {
-      this.segundoCuenta = segundos;
-      this.cuentaRegresiva.text = `Nueva ronda en ${segundos} s`;
-    }
   }
 }
 
-export function crearJuegoCirculos(): JuegoCirculos {
-  return new JuegoCirculos();
+export function crearJuegoCirculos(opciones?: OpcionesJuego): JuegoCirculos {
+  return new JuegoCirculos(opciones);
 }

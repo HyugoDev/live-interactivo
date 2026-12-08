@@ -1,4 +1,5 @@
 import concurrently from "concurrently";
+import { leerUsuario } from "../1-live-real/usuario.ts";
 
 const argumentos = process.argv.slice(2);
 const usuario = leerUsuario(argumentos);
@@ -28,16 +29,3 @@ void ejecucion.result
     console.error("Falló el proceso de desarrollo del live.", error);
     process.exitCode = 1;
   });
-
-function leerUsuario(args: string[]): string | undefined {
-  for (let i = 0; i < args.length; i += 1) {
-    const argumento = args[i];
-    if (argumento === "--usuario") {
-      return args[i + 1]?.trim() || undefined;
-    }
-    if (argumento.startsWith("--usuario=")) {
-      return argumento.slice("--usuario=".length).trim() || undefined;
-    }
-  }
-  return undefined;
-}

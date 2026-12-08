@@ -84,6 +84,14 @@ describe("reglas Agar FFA", () => {
     expect(agregarCombatiente(ronda, combatiente("Extra", 10))).toBe(false);
   });
 
+  it("permite configurar un máximo personalizado de participantes", () => {
+    const ronda = crearEstadoRonda<Combatiente>();
+
+    expect(agregarCombatiente(ronda, combatiente("Uno", 10), 2)).toBe(true);
+    expect(agregarCombatiente(ronda, combatiente("Dos", 10), 2)).toBe(true);
+    expect(agregarCombatiente(ronda, combatiente("Tres", 10), 2)).toBe(false);
+  });
+
   it("limpia el estado de fin de ronda para que el roster pueda reaparecer", () => {
     const ronda = crearEstadoRonda<Combatiente>();
     agregarCombatiente(ronda, combatiente("Luna", 10));

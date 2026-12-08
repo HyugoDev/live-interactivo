@@ -1,0 +1,56 @@
+ Análisis integral del proyecto                                                                                                                                                    
+                                                                                                                                                                                    
+  Estado actual (verificado)                                                                                                                                                        
+                                                                                                                                                                                    
+  • Stack: TypeScript 7.0.2, Vite 8.4.1, PixiJS 8.23.0, GSAP 3.15.1, Zod 4.6.7, tiktok-live-connector 2.5.0, ws 8.23.1, Vitest 5.1.2.                                               
+  • Arquitectura: 3 capas limpias acopladas únicamente por EventoLiveSchema (entra, comentario, regalo):                                                                            
+      • Ingesta: 1-live-real/index.ts (202 líneas) y 2-emulador-de-live/index.ts (76 líneas).                                                                                       
+      • Motor: escenario/motor.ts (113 líneas) y escenario/main.ts (14 líneas).                                                                                                     
+      • Juego circulos: reglas puras en escenario/juegos/circulos/estado.ts (179 líneas), IA en escenario/juegos/circulos/ia.ts (514 líneas) y escena PixiJS en                     
+      escenario/juegos/circulos/index.ts (1396 líneas).                                                                                                                             
+  • Verificación tras los últimos cambios: pnpm typecheck, pnpm test (3 archivos, 16 tests), pnpm lint (eslint . + prettier --check .) y pnpm build pasaron sin errores.            
+  ──────                                                                                                                                                                            
+  1. Qué arreglar                                                                                                                                                                   
+                                                                                                                                                                                    
+  1. ESLint no está analizando archivos .ts (eslint.config.js)                                                                                                                      
+      • Solo aplica @eslint/js sobre **/*.js. Ningún archivo TypeScript pasa por reglas reales de ESLint cuando se ejecuta pnpm lint.                                               
+  2. El puente real de TikTok no guarda roster ni restringe interfaz (1-live-real/index.ts:24)                                                                                      
+      • A diferencia de 2-emulador-de-live/index.ts:8 (host: "127.0.0.1"), 1-live-real abre WebSocketServer({ port: PUERTO }) en todas las interfaces (0.0.0.0) y no reenvía los    
+      usuarios ya conectados si OBS recarga el navegador a mitad de transmisión.                                                                                                    
+  3. Puerto/URL WebSocket fijo en el cliente y sin cierre limpio (escenario/motor.ts:61-83)                                                                                         
+      • Motor.conectar() fija ws://${hostname}:3001, por lo que cambiar LIVE_WS_PUERTO en .env deja al frontend desconectado si no se pasa o configura el puerto en el cliente.     
+      Además falta un método destruir() en Motor para limpiar socket, reintento y ticker.                                                                                           
+  4. Caché acumulada de avatares en streams largos (escenario/juegos/circulos/index.ts:533-555)                                                                                     
+      • Assets.load mantiene en memoria cada textura de avatar descargada aunque el participante haya salido hace horas.                                                            
+  5. Desalineación menor de documentación y <title> global                                                                                                                          
+      • AGENTS.md:22 menciona escenario/juegos/carrera/, que todavía no existe en escenario/juegos/index.ts.                                                                        
+      • index.html:11 tiene fijo el título de circulos aunque el motor está diseñado para múltiples juegos.                                                                         
+                                                                                                                                                                                    
+  ──────                                                                                                                                                                            
+  2. Qué cambiar                                                                                                                                                                    
+                                                                                                                                                                                    
+  1. Dividir escenario/juegos/circulos/index.ts (1396 líneas)                                                                                                                       
+      • Separar la capa de UI/HUD (radar, Top 10, panelInferior, bannerGanador) de la simulación de la arena (células, virus, choques, regalos), haciendo el archivo mucho más      
+      legible y reutilizable para futuros juegos.                                                                                                                                   
+  2. **Fijar rangos semánticos en package.json**                                                                                                                                    
+      • Todas las dependencias están declaradas como "latest"; fijarlas con ^ evita rupturas inesperadas al ejecutar pnpm update.                                                   
+  3. Compartir el helper leerUsuario()                                                                                                                                              
+      • Está duplicado entre 1-live-real/index.ts:177-188 y scripts/dev-live.ts:32-43.                                                                                              
+  4. Parámetros de partida configurables por URL                                                                                                                                    
+      • Permitir ajustar duración de ronda (?duracion=120) o máximo de participantes (?max=20) desde query params para adaptar el ritmo a lives con poca o mucha audiencia sin      
+      recompilar.                                                                                                                                                                   
+                                                                                                                                                                                    
+  ──────                                                                                                                                                                            
+  3. Qué agregar                                                                                                                                                                    
+                                                                                                                                                                                    
+  1. Cola de espera cuando se alcanza el límite de 30 jugadores                                                                                                                     
+      • Actualmente las entradas por encima de MAX_JUGADORES (30) se descartan. Una cola rotatoria que incorpore participantes en espera al inicio de cada ronda o al liberar cupo  
+      mejora la retención en lives concurridos.                                                                                                                                     
+  2. Más regalos mapeados, combos e historial de victorias                                                                                                                          
+      • Soportar combos visibles cuando cantidad > 1 (multiplicador o notificación destacada), ampliar el catálogo de regalos y mostrar un conteo de rondas ganadas en la sesión    
+      (Victorias).                                                                                                                                                                  
+  3. Efectos de sonido opcionales (Web Audio / @pixi/sound)                                                                                                                         
+      • Sonidos cortos al absorber, explotar virus, activar Rosa/Galaxia y ganar la ronda (con opción ?audio=0 para silenciar en OBS).                                              
+  4. Pruebas de integración de Motor y flujo de regalos                                                                                                                             
+      • Hoy existen pruebas para EventoLiveSchema, estado.ts e ia.ts; falta cubrir Motor.recibir() y transiciones de ronda completas.                                               
+                                                                                                                                                  

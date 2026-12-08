@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calcularRadioVisual } from "./estado.ts";
+import { calcularRadioVisual, limitarPosicionAlMapa } from "./estado.ts";
 import {
   GrillaComida,
   actualizarVelocidadIA,
@@ -186,5 +186,175 @@ describe("IA de Agar FFA", () => {
     );
 
     expect(elegida?.id).toBe(3);
+  });
+
+  it("nunca queda bloqueada en una esquina ni rodeada por dos depredadores opuestos", () => {
+    const cercada = celula(1, "Luna", 900, 900, 30);
+    const depIzq = celula(2, "TitanA", 720, 900, 900);
+    const depDer = celula(3, "TitanB", 1080, 900, 900);
+    const grilla = crearGrillaConComida([]);
+
+    for (let i = 0; i < 40; i += 1) {
+      actualizarVelocidadIA(
+        cercada,
+        [cercada, depIzq, depDer],
+        [],
+        grilla,
+        [],
+        1800,
+        1800,
+        i * 0.05,
+        400,
+        0.05,
+      );
+      cercada.x += cercada.vx * 0.05;
+      cercada.y += cercada.vy * 0.05;
+      limitarPosicionAlMapa(cercada, 1800, 1800);
+    }
+
+    const distMovida = Math.hypot(cercada.x - 900, cercada.y - 900);
+    expect(distMovida).toBeGreaterThan(120);
+
+    const esquinada = celula(4, "Sol", 12, 12, 20);
+    limitarPosicionAlMapa(esquinada, 1800, 1800);
+    const xInicio = esquinada.x;
+    const yInicio = esquinada.y;
+    const pelletEsquina: ComidaIA[] = [{ x: 10, y: 10, masa: 2 }];
+    const grillaEsquina = crearGrillaConComida(pelletEsquina);
+    const depA = celula(5, "AcechadorA", 200, 120, 900);
+    const depB = celula(6, "AcechadorB", 120, 200, 900);
+
+    for (let i = 0; i < 60; i += 1) {
+      actualizarVelocidadIA(
+        esquinada,
+        [esquinada, depA, depB],
+        [],
+        grillaEsquina,
+        pelletEsquina,
+        1800,
+        1800,
+        i * 0.05,
+        400,
+        0.05,
+      );
+      esquinada.x += esquinada.vx * 0.05;
+      esquinada.y += esquinada.vy * 0.05;
+      limitarPosicionAlMapa(esquinada, 1800, 1800);
+      const rapidez = Math.hypot(esquinada.vx, esquinada.vy);
+      expect(rapidez).toBeGreaterThanOrEqual(
+        calcularVelocidadMaxima(esquinada.masa) * 0.49,
+      );
+    }
+
+    expect(
+      Math.hypot(esquinada.x - xInicio, esquinada.y - yInicio),
+    ).toBeGreaterThan(140);
+  });
+
+  it("mantiene movimiento continuo al buscar comida junto a paredes o refugiarse en virus", () => {
+    const grande = celula(7, "Coloso", 150, 900, 600);
+    const pelletPared: ComidaIA[] = [{ x: 25, y: 900, masa: 2 }];
+    const grilla = crearGrillaConComida(pelletPared);
+
+    for (let i = 0; i < 30; i += 1) {
+      actualizarVelocidadIA(
+        grande,
+        [grande],
+        [],
+        grilla,
+        pelletPared,
+        1800,
+        1800,
+        i * 0.05,
+        400,
+        0.05,
+      );
+      grande.x += grande.vx * 0.05;
+      grande.y += grande.vy * 0.05;
+      limitarPosicionAlMapa(grande, 1800, 1800);
+      expect(Math.hypot(grande.vx, grande.vy)).toBeGreaterThanOrEqual(
+        calcularVelocidadMaxima(grande.masa) * 0.49,
+      );
+    }
+
+    const refugiada = celula(8, "Chispa", 900, 900, 20);
+    const depredador = celula(9, "Titan", 1040, 900, 900);
+    const virus: VirusIA[] = [{ x: 900, y: 900, radio: 52 }];
+
+    for (let i = 0; i < 30; i += 1) {
+      actualizarVelocidadIA(
+        refugiada,
+        [refugiada, depredador],
+        virus,
+        crearGrillaConComida([]),
+        [],
+        1800,
+        1800,
+        i * 0.05,
+        400,
+        0.05,
+      );
+      refugiada.x += refugiada.vx * 0.05;
+      refugiada.y += refugiada.vy * 0.05;
+      limitarPosicionAlMapa(refugiada, 1800, 1800);
+      expect(Math.hypot(refugiada.vx, refugiada.vy)).toBeGreaterThanOrEqual(
+        calcularVelocidadMaxima(refugiada.masa) * 0.49,
+      );
+    }
+  });
+
+  it("mantiene a 30 células en movimiento continuo durante una simulación densa", () => {
+    const celulas: CelulaIA[] = Array.from({ length: 30 }, (_, idx) =>
+      celula(
+        idx + 1,
+        `Jugador${idx}`,
+        200 + ((idx * 173) % 1400),
+        200 + ((idx * 251) % 1400),
+        10 + (idx % 6) * 110,
+      ),
+    );
+    const virus: VirusIA[] = Array.from({ length: 14 }, (_, idx) => ({
+      x: 250 + ((idx * 317) % 1300),
+      y: 250 + ((idx * 419) % 1300),
+      radio: 52,
+    }));
+    const comida: ComidaIA[] = Array.from({ length: 120 }, (_, idx) => ({
+      x: 40 + ((idx * 139) % 1720),
+      y: 40 + ((idx * 223) % 1720),
+      masa: 2,
+    }));
+    const grilla = crearGrillaConComida(comida);
+    const iniciales = celulas.map((c) => ({ x: c.x, y: c.y }));
+
+    for (let paso = 0; paso < 120; paso += 1) {
+      for (const c of celulas) {
+        actualizarVelocidadIA(
+          c,
+          celulas,
+          virus,
+          grilla,
+          comida,
+          1800,
+          1800,
+          paso * 0.05,
+          400,
+          0.05,
+        );
+        c.x += c.vx * 0.05;
+        c.y += c.vy * 0.05;
+        limitarPosicionAlMapa(c, 1800, 1800);
+        expect(Math.hypot(c.vx, c.vy)).toBeGreaterThanOrEqual(
+          calcularVelocidadMaxima(c.masa) * 0.49,
+        );
+      }
+    }
+
+    for (let i = 0; i < celulas.length; i += 1) {
+      const desplazamiento = Math.hypot(
+        celulas[i].x - iniciales[i].x,
+        celulas[i].y - iniciales[i].y,
+      );
+      expect(desplazamiento).toBeGreaterThan(60);
+    }
   });
 });

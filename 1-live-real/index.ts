@@ -6,7 +6,10 @@ import {
 } from "tiktok-live-connector";
 import { WebSocket, WebSocketServer } from "ws";
 import { EventoLiveSchema, type EventoLive } from "../escenario/eventos.ts";
+import { RosterLive } from "./roster.ts";
+import { leerUsuario } from "./usuario.ts";
 
+const HOST = "127.0.0.1";
 const PUERTO = Number(process.env.LIVE_WS_PUERTO ?? 3001);
 const usuarioLive =
   leerUsuario(process.argv.slice(2)) ?? process.env.TIKTOK_USER;
@@ -21,7 +24,8 @@ if (!usuarioLive) {
 }
 
 function iniciarConector(usuario: string): void {
-  const servidor = new WebSocketServer({ port: PUERTO });
+  const servidor = new WebSocketServer({ host: HOST, port: PUERTO });
+  const roster = new RosterLive();
   const detener = new AbortController();
   process.once("SIGINT", () => detener.abort());
   process.once("SIGTERM", () => detener.abort());
@@ -30,6 +34,12 @@ function iniciarConector(usuario: string): void {
     cliente.on("error", (error) => {
       console.warn("Se cerró una conexión del juego con error.", error);
     });
+
+    for (const entrada of roster.obtenerEntradas()) {
+      if (cliente.readyState === WebSocket.OPEN) {
+        cliente.send(JSON.stringify(entrada));
+      }
+    }
   });
   servidor.on("error", (error) => {
     console.error("No se pudo iniciar el WebSocket del live.", error);
@@ -37,10 +47,10 @@ function iniciarConector(usuario: string): void {
     process.exitCode = 1;
   });
   servidor.on("listening", () => {
-    console.info(`Puente LIVE listo en ws://localhost:${PUERTO}`);
+    console.info(`Puente LIVE listo en ws://${HOST}:${PUERTO}`);
   });
 
-  void conectarAlLive(usuario, servidor, detener.signal).finally(() => {
+  void conectarAlLive(usuario, servidor, roster, detener.signal).finally(() => {
     for (const cliente of servidor.clients) {
       cliente.close(1001, "Servidor detenido");
     }
@@ -51,6 +61,7 @@ function iniciarConector(usuario: string): void {
 async function conectarAlLive(
   usuario: string,
   servidor: WebSocketServer,
+  roster: RosterLive,
   senal: AbortSignal,
 ): Promise<void> {
   while (!senal.aborted) {
@@ -73,7 +84,7 @@ async function conectarAlLive(
       senal.addEventListener("abort", cancelarEspera, { once: true });
     });
 
-    escucharEventos(conexion, servidor);
+    escucharEventos(conexion, servidor, roster);
 
     try {
       const estado = await conexion.connect();
@@ -103,6 +114,7 @@ async function conectarAlLive(
 function escucharEventos(
   conexion: TikTokLiveConnection,
   servidor: WebSocketServer,
+  roster: RosterLive,
 ): void {
   conexion.on(WebcastEvent.MEMBER, (evento) => {
     const nombre = nombreUsuario(evento.user);
@@ -112,6 +124,7 @@ function escucharEventos(
     const avatar = evento.user?.avatarThumb?.urlList[0];
     emitir(
       servidor,
+      roster,
       avatar
         ? { tipo: "entra", usuario: nombre, avatar }
         : { tipo: "entra", usuario: nombre },
@@ -121,7 +134,7 @@ function escucharEventos(
   conexion.on(WebcastEvent.CHAT, (evento) => {
     const nombre = nombreUsuario(evento.user);
     if (nombre) {
-      emitir(servidor, {
+      emitir(servidor, roster, {
         tipo: "comentario",
         usuario: nombre,
         texto: evento.content,
@@ -139,7 +152,7 @@ function escucharEventos(
       return;
     }
 
-    emitir(servidor, {
+    emitir(servidor, roster, {
       tipo: "regalo",
       usuario: nombre,
       regalo:
@@ -156,7 +169,11 @@ function nombreUsuario(
   return nombre || undefined;
 }
 
-function emitir(servidor: WebSocketServer, evento: EventoLive): void {
+function emitir(
+  servidor: WebSocketServer,
+  roster: RosterLive,
+  evento: EventoLive,
+): void {
   const validacion = EventoLiveSchema.safeParse(evento);
   if (!validacion.success) {
     console.warn(
@@ -166,25 +183,14 @@ function emitir(servidor: WebSocketServer, evento: EventoLive): void {
     return;
   }
 
+  roster.registrar(validacion.data);
+
   const mensaje = JSON.stringify(validacion.data);
   for (const cliente of servidor.clients) {
     if (cliente.readyState === WebSocket.OPEN) {
       cliente.send(mensaje);
     }
   }
-}
-
-function leerUsuario(argumentos: string[]): string | undefined {
-  for (let i = 0; i < argumentos.length; i += 1) {
-    const argumento = argumentos[i];
-    if (argumento === "--usuario") {
-      return argumentos[i + 1]?.trim() || undefined;
-    }
-    if (argumento.startsWith("--usuario=")) {
-      return argumento.slice("--usuario=".length).trim() || undefined;
-    }
-  }
-  return undefined;
 }
 
 function esperarReintento(senal: AbortSignal, demora: number): Promise<void> {
